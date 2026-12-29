@@ -399,3 +399,384 @@ def plot_growth(main_records, out_dir):
     )
     fig.tight_layout(w_pad=1.8)
     save_fig(fig, out_dir / "growth.png")
+
+
+def plot_fixed_broken(main_records, out_dir):
+    datasets = ordered_datasets(main_records)
+    if not datasets:
+        make_empty_figure(out_dir / "fixed_broken.png", "Answers fixed and broken", "No result files found.")
+        return
+
+    n_panels = len(datasets)
+    fig, axes = plt.subplots(1, n_panels, figsize=(9.2, 4.2), sharey=True)
+    if n_panels == 1:
+        axes = [axes]
+
+    y_pos = np.arange(len(CONDITION_ORDER))
+    labels = [CONDITION_LABELS[c] for c in CONDITION_ORDER]
+
+    for ax, ds in zip(axes, datasets):
+        ds_recs = [r for r in main_records if r["dataset"] == ds]
+        fixed_means = []
+        broken_means = []
+        present_mask = []
+        for cond in CONDITION_ORDER:
+            recs = [r for r in ds_recs if r["condition"] == cond]
+            if recs:
+                fixed_means.append(float(np.mean([r["n_fixed"] for r in recs])))
+                broken_means.append(float(np.mean([r["n_broken"] for r in recs])))
+                present_mask.append(True)
+            else:
+                fixed_means.append(0.0)
+                broken_means.append(0.0)
+                present_mask.append(False)
+
+        max_side = max(max(fixed_means, default=0.0), max(broken_means, default=0.0), 5.0)
+        pad = max(max_side * 0.28, 2.5)
+
+        ax.barh(y_pos, fixed_means, height=0.58, color=BLUE, label="Fixed", zorder=3)
+        ax.barh(y_pos, [-b for b in broken_means], height=0.58, color=ORANGE, label="Broken", zorder=3)
+        ax.axvline(0, color=TEXT_COLOR, linewidth=0.9, zorder=4)
+
+        offset = max(max_side * 0.03, 0.4)
+        for idx, (f_val, b_val, ok) in enumerate(zip(fixed_means, broken_means, present_mask)):
+            if not ok:
+                continue
+            if f_val > 0 or b_val == 0:
+                ax.text(
+                    f_val + offset,
+                    idx,
+                    f"{f_val:.1f}" if f_val != int(f_val) else f"{int(f_val)}",
+                    va="center",
+                    ha="left",
+                    fontsize=8.0,
+                    color=BLUE if f_val > 0 else MUTED_COLOR,
+                )
+            if b_val > 0:
+                ax.text(
+                    -b_val - offset,
+                    idx,
+                    f"{b_val:.1f}" if b_val != int(b_val) else f"{int(b_val)}",
+                    va="center",
+                    ha="right",
+                    fontsize=8.0,
+                    color=ORANGE,
+                )
+
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(labels)
+        ax.set_xlim(-(max_side + pad), max_side + pad)
+        ticks = ax.get_xticks()
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{int(abs(t))}" if abs(t) == int(abs(t)) else f"{abs(t):.1f}" for t in ticks])
+        ax.set_xlabel("Mean test answers (broken left, fixed right)")
+        ax.set_title(dataset_title(ds), loc="left", pad=8)
+        style_axes(ax, grid_axis="x")
+        ax.tick_params(axis="y", length=0)
+
+    axes[0].invert_yaxis()
+    handles, leg_labels = axes[0].get_legend_handles_labels()
+    fig.legend(
+        handles,
+        leg_labels,
+        loc="upper right",
+        bbox_to_anchor=(0.99, 1.02),
+        ncol=2,
+        frameon=False,
+        fontsize=8.8,
+    )
+    fig.suptitle("Mean test answers fixed and broken per condition", x=0.02, ha="left", fontsize=11.5, fontweight="bold", y=1.01)
+    fig.tight_layout(w_pad=1.6)
+    save_fig(fig, out_dir / "fixed_broken.png")
+
+
+def matched_sweep(recs):
+    """Keep the runs that exist at more than one length, so every point compares the same runs."""
+    def key(r):
+        return r["dataset"], r["condition"], r["seed"], r["picture_slot"]
+    lengths = Counter(key(r) for r in recs)
+    return [r for r in recs if lengths[key(r)] > 1] or recs
+
+
+def plot_steps(records, out_dir):
+    sweep_conds = ("remove", "bit")
+    sweep_recs = matched_sweep([r for r in records if r["condition"] in sweep_conds])
+    datasets = ordered_datasets(sweep_recs)
+    if not datasets:
+        make_empty_figure(out_dir / "steps.png", "Training length sweep", "No remove or bit result files found.")
+        return
+
+    n_cols = len(datasets)
+    fig, axes = plt.subplots(
+        2,
+        n_cols,
+        figsize=(9.2, 5.2),
+        sharex="col",
+        gridspec_kw={"height_ratios": [1.35, 1.0]},
+    )
+    if n_cols == 1:
+        axes = np.array([[axes[0]], [axes[1]]])
+
+    cond_styles = {
+        "remove": (BLUE, "o", "One photo replaced"),
+        "bit": (ORANGE, "s", "One starting weight bit"),
+    }
+
+    for col, ds in enumerate(datasets):
+        ax_top = axes[0, col]
+        ax_bot = axes[1, col]
+        ds_recs = [r for r in sweep_recs if r["dataset"] == ds]
+        all_steps = sorted({int(r["steps"]) for r in ds_recs})
+
+        for cond in sweep_conds:
+            by_step = defaultdict(list)
+            for r in ds_recs:
+                if r["condition"] == cond:
+                    by_step[int(r["steps"])].append(int(r["n_changed"]))
+            if not by_step:
+                continue
+            xs = sorted(by_step.keys())
+            means = [float(np.mean(by_step[s])) for s in xs]
+            lows = [float(np.min(by_step[s])) for s in xs]
+            highs = [float(np.max(by_step[s])) for s in xs]
+            color, marker, label = cond_styles[cond]
+            ax_top.fill_between(xs, lows, highs, color=color, alpha=0.14, linewidth=0, zorder=2)
+            ax_top.plot(xs, means, color=color, marker=marker, markersize=4.5, linewidth=1.7, label=label, zorder=3)
+
+        acc_by_step = defaultdict(list)
+        seen_base = set()
+        for r in ds_recs:
+            key = (int(r["steps"]), int(r["seed"]))
+            if key not in seen_base:
+                seen_base.add(key)
+                acc_by_step[int(r["steps"])].append(float(r["base_acc"]) * 100.0)
+        acc_xs = sorted(acc_by_step.keys())
+        acc_means = [float(np.mean(acc_by_step[s])) for s in acc_xs]
+        acc_lows = [float(np.min(acc_by_step[s])) for s in acc_xs]
+        acc_highs = [float(np.max(acc_by_step[s])) for s in acc_xs]
+        ax_bot.fill_between(acc_xs, acc_lows, acc_highs, color=BLUE, alpha=0.14, linewidth=0, zorder=2)
+        ax_bot.plot(acc_xs, acc_means, color=BLUE, marker="o", markersize=4.2, linewidth=1.6, zorder=3)
+
+        for ax in (ax_top, ax_bot):
+            if len(all_steps) > 1:
+                ax.set_xscale("log")
+                ax.set_xticks(all_steps)
+                ax.set_xticklabels([str(s) for s in all_steps])
+                ax.minorticks_off()
+            else:
+                ax.set_xticks(all_steps)
+                ax.set_xticklabels([str(s) for s in all_steps])
+            style_axes(ax, grid_axis="both")
+
+        ax_top.set_title(dataset_title(ds), loc="left", pad=8)
+        ax_top.set_ylim(bottom=0)
+        ax_bot.set_xlabel("Training steps")
+        if acc_lows:
+            lo_acc = max(0.0, math.floor(min(acc_lows) - 2.0))
+            hi_acc = min(100.0, math.ceil(max(acc_highs) + 1.0))
+            if hi_acc - lo_acc < 4.0:
+                lo_acc = max(0.0, hi_acc - 4.0)
+            ax_bot.set_ylim(lo_acc, hi_acc)
+
+    axes[0, 0].set_ylabel("Changed test answers")
+    axes[1, 0].set_ylabel("Base test accuracy (%)")
+    handles, leg_labels = axes[0, 0].get_legend_handles_labels()
+    if handles:
+        fig.legend(
+            handles,
+            leg_labels,
+            loc="upper left",
+            bbox_to_anchor=(0.015, 0.955),
+            ncol=2,
+            frameon=False,
+            fontsize=8.8,
+        )
+    fig.suptitle("Changed test answers and test accuracy by training length", x=0.02, ha="left", fontsize=11.5, fontweight="bold", y=0.995)
+    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.91], h_pad=0.9, w_pad=1.6)
+    save_fig(fig, out_dir / "steps.png")
+
+
+def pick_dataset_for_examples(main_records):
+    datasets = ordered_datasets(main_records)
+    for ds in datasets:
+        if any(r["condition"] == "remove" and r.get("changed_answers") for r in main_records if r["dataset"] == ds):
+            return ds
+    return datasets[0] if datasets else None
+
+
+def plot_flipped(main_records, out_dir, data_dir):
+    ds = pick_dataset_for_examples(main_records)
+    if ds is None:
+        make_empty_figure(out_dir / "flipped.png", "Examples of changed test images", "No remove runs found.")
+        return
+
+    remove_runs = [r for r in main_records if r["dataset"] == ds and r["condition"] == "remove"]
+    if not remove_runs:
+        make_empty_figure(out_dir / "flipped.png", "Examples of changed test images", "No remove runs found.")
+        return
+
+    imgs = load_npz_images(ds, data_dir)
+    if imgs is None:
+        make_empty_figure(out_dir / "flipped.png", "Examples of changed test images", f"Dataset file {ds}.npz not found.")
+        return
+
+    remove_runs_sorted = sorted(remove_runs, key=lambda r: (-len(r.get("changed_answers", [])), r["seed"], r["picture_slot"]))
+    primary = remove_runs_sorted[0]
+    examples = []
+    seen_idx = set()
+    for run in remove_runs_sorted:
+        for item in run.get("changed_answers", []):
+            t_idx, old_pred, new_pred = int(item[0]), int(item[1]), int(item[2])
+            if t_idx not in seen_idx:
+                seen_idx.add(t_idx)
+                examples.append((t_idx, old_pred, new_pred))
+            if len(examples) >= 12:
+                break
+        if len(examples) >= 12:
+            break
+
+    fig = plt.figure(figsize=(9.2, 4.1))
+    outer = GridSpec(1, 2, width_ratios=[1.15, 4.6], wspace=0.18, figure=fig)
+
+    left_gs = GridSpecFromSubplotSpec(2, 1, subplot_spec=outer[0], hspace=0.45)
+    pert = primary.get("perturbation", {})
+    pic_idx = pert.get("picture_idx")
+    donor_idx = pert.get("donor_idx")
+
+    ax_orig = fig.add_subplot(left_gs[0])
+    if pic_idx is not None and 0 <= int(pic_idx) < len(imgs["x_train"]):
+        ax_orig.imshow(imgs["x_train"][int(pic_idx)], cmap="gray_r", vmin=0, vmax=255)
+        lbl = class_name(ds, imgs["y_train"][int(pic_idx)])
+        ax_orig.set_title(f"Removed ({lbl})", fontsize=8.5, pad=4, color=TEXT_COLOR)
+    else:
+        ax_orig.text(0.5, 0.5, "N/A", ha="center", va="center", color=MUTED_COLOR)
+    ax_orig.set_xticks([])
+    ax_orig.set_yticks([])
+    for sp in ax_orig.spines.values():
+        sp.set_visible(True)
+        sp.set_color(ORANGE)
+        sp.set_linewidth(1.1)
+
+    ax_donor = fig.add_subplot(left_gs[1])
+    if donor_idx is not None and 0 <= int(donor_idx) < len(imgs["x_train"]):
+        ax_donor.imshow(imgs["x_train"][int(donor_idx)], cmap="gray_r", vmin=0, vmax=255)
+        lbl = class_name(ds, imgs["y_train"][int(donor_idx)])
+        ax_donor.set_title(f"Replaced with ({lbl})", fontsize=8.5, pad=4, color=TEXT_COLOR)
+    else:
+        ax_donor.text(0.5, 0.5, "N/A", ha="center", va="center", color=MUTED_COLOR)
+    ax_donor.set_xticks([])
+    ax_donor.set_yticks([])
+    for sp in ax_donor.spines.values():
+        sp.set_visible(True)
+        sp.set_color(BLUE)
+        sp.set_linewidth(1.1)
+
+    right_gs = GridSpecFromSubplotSpec(2, 6, subplot_spec=outer[1], hspace=0.42, wspace=0.18)
+    for slot in range(12):
+        ax = fig.add_subplot(right_gs[slot // 6, slot % 6])
+        if slot < len(examples):
+            t_idx, old_pred, new_pred = examples[slot]
+            ax.imshow(imgs["x_test"][t_idx], cmap="gray_r", vmin=0, vmax=255)
+            old_lbl = class_name(ds, old_pred)
+            new_lbl = class_name(ds, new_pred)
+            ax.set_xlabel(f"{old_lbl} to {new_lbl}", fontsize=8.0, labelpad=3, color=TEXT_COLOR)
+            for sp in ax.spines.values():
+                sp.set_visible(True)
+                sp.set_color("#dddddd")
+                sp.set_linewidth(0.7)
+        else:
+            ax.axis("off")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    fig.suptitle(
+        f"Replaced training photo and changed test images ({dataset_title(ds)})",
+        x=0.02,
+        ha="left",
+        fontsize=11.5,
+        fontweight="bold",
+        y=1.02,
+    )
+    save_fig(fig, out_dir / "flipped.png")
+
+
+def plot_unstable(main_records, out_dir, data_dir):
+    ds = pick_dataset_for_examples(main_records)
+    if ds is None:
+        make_empty_figure(out_dir / "unstable.png", "Concentration of changed test answers", "No remove runs found.")
+        return
+
+    remove_runs = [r for r in main_records if r["dataset"] == ds and r["condition"] == "remove"]
+    if not remove_runs:
+        make_empty_figure(out_dir / "unstable.png", "Concentration of changed test answers", "No remove runs found.")
+        return
+
+    counts = Counter()
+    for r in remove_runs:
+        for item in r.get("changed_answers", []):
+            counts[int(item[0])] += 1
+
+    if not counts:
+        make_empty_figure(out_dir / "unstable.png", "Concentration of changed test answers", "No changed answers recorded.")
+        return
+
+    sorted_items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    vals = np.array([c for _, c in sorted_items], dtype=np.float64)
+    total_changes = float(vals.sum())
+    cum_share = np.cumsum(vals) / total_changes * 100.0
+    ranks = np.arange(1, len(vals) + 1)
+    n_runs = len(remove_runs)
+
+    imgs = load_npz_images(ds, data_dir)
+
+    fig = plt.figure(figsize=(9.2, 3.6))
+    outer = GridSpec(1, 2, width_ratios=[1.1, 1.4], wspace=0.2, figure=fig)
+
+    ax_curve = fig.add_subplot(outer[0])
+    ax_curve.plot(ranks, cum_share, color=BLUE, linewidth=1.9, zorder=3)
+    ax_curve.fill_between(ranks, 0, cum_share, color=BLUE, alpha=0.09, zorder=2)
+    ax_curve.set_xlim(1, max(len(ranks), 2))
+    ax_curve.set_ylim(0, 103)
+    ax_curve.set_xlabel("Most often changed test images (ranked)")
+    ax_curve.set_ylabel("Cumulative share of all changes (%)")
+    ax_curve.set_title(f"Concentration across {n_runs} remove run{'s' if n_runs != 1 else ''}", loc="left", pad=8)
+    style_axes(ax_curve, grid_axis="both")
+
+    if len(ranks) >= 10:
+        top10_share = float(cum_share[9])
+        ax_curve.scatter([10], [top10_share], color=BLUE, s=26, zorder=4)
+        ax_curve.annotate(
+            f"Top 10: {top10_share:.0f}%",
+            xy=(10, top10_share),
+            xytext=(max(10 + len(ranks) * 0.08, 12), min(top10_share - 8, 86)),
+            fontsize=8.3,
+            color=TEXT_COLOR,
+            arrowprops={"arrowstyle": "-", "color": MUTED_COLOR, "lw": 0.7},
+        )
+
+    right_gs = GridSpecFromSubplotSpec(2, 5, subplot_spec=outer[1], hspace=0.26, wspace=0.14)
+    top10 = sorted_items[:10]
+    for slot in range(10):
+        ax = fig.add_subplot(right_gs[slot // 5, slot % 5])
+        if slot < len(top10) and imgs is not None:
+            t_idx, cnt = top10[slot]
+            ax.imshow(imgs["x_test"][t_idx], cmap="gray_r", vmin=0, vmax=255)
+            ax.set_xlabel(f"{cnt}/{n_runs}", fontsize=8.0, labelpad=3, color=TEXT_COLOR)
+            for sp in ax.spines.values():
+                sp.set_visible(True)
+                sp.set_color("#dddddd")
+                sp.set_linewidth(0.7)
+        else:
+            ax.axis("off")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    fig.suptitle(
+        f"Most often changed test images in remove runs ({dataset_title(ds)})",
+        x=0.02,
+        ha="left",
+        fontsize=11.5,
+        fontweight="bold",
+        y=1.02,
+    )
+    save_fig(fig, out_dir / "unstable.png")
