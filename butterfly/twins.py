@@ -143,3 +143,73 @@ def plan_perturbation(condition, seed, picture_slot, picture_idx, batches, x_tra
         return info
 
     raise ValueError(f"Unhandled condition: {condition}")
+
+
+def relative_distance(w_twin, w_base, w0):
+    dist = float(torch.linalg.vector_norm(w_twin - w_base).item())
+    base_move = float(torch.linalg.vector_norm(w_base - w0).item())
+    if base_move == 0.0:
+        rel = 0.0 if dist == 0.0 else float("inf")
+    else:
+        rel = dist / base_move
+    return rel, dist, base_move
+
+
+def compute_metrics(
+    base_preds,
+    base_top_probs,
+    twin_preds,
+    twin_top_probs,
+    y_test_np,
+    rel_weight_dist_end,
+    weight_dist_end,
+    base_move_end,
+    rel_weight_dist_curve,
+    bit_identical=False,
+):
+    base_preds = np.asarray(base_preds, dtype=np.int64)
+    twin_preds = np.asarray(twin_preds, dtype=np.int64)
+    base_top_probs = np.asarray(base_top_probs, dtype=np.float32)
+    twin_top_probs = np.asarray(twin_top_probs, dtype=np.float32)
+    y_test_np = np.asarray(y_test_np, dtype=np.int64)
+
+    changed_mask = base_preds != twin_preds
+    n_changed = int(changed_mask.sum())
+    base_correct = base_preds == y_test_np
+    twin_correct = twin_preds == y_test_np
+    base_acc = float(base_correct.mean())
+    twin_acc = float(twin_correct.mean())
+    n_fixed = int((~base_correct & twin_correct).sum())
+    n_broken = int((base_correct & ~twin_correct).sum())
+
+    if n_changed > 0:
+        changed_probs = base_top_probs[changed_mask]
+        unsure_05 = float((changed_probs < 0.5).mean())
+        unsure_09 = float((changed_probs < 0.9).mean())
+    else:
+        unsure_05 = 0.0
+        unsure_09 = 0.0
+
+    mean_abs_top_prob_diff = float(np.abs(twin_top_probs - base_top_probs).mean())
+    changed_idx = np.nonzero(changed_mask)[0]
+    changed_answers = [
+        [int(i), int(base_preds[i]), int(twin_preds[i])] for i in changed_idx
+    ]
+
+    return {
+        "n_changed": n_changed,
+        "n_test": int(len(y_test_np)),
+        "base_acc": base_acc,
+        "twin_acc": twin_acc,
+        "n_fixed": n_fixed,
+        "n_broken": n_broken,
+        "changed_unsure_05": unsure_05,
+        "changed_unsure_09": unsure_09,
+        "mean_abs_top_prob_diff": mean_abs_top_prob_diff,
+        "rel_weight_dist_end": float(rel_weight_dist_end),
+        "weight_dist_end": float(weight_dist_end),
+        "base_move_end": float(base_move_end),
+        "rel_weight_dist_curve": rel_weight_dist_curve,
+        "bit_identical": bool(bit_identical),
+        "changed_answers": changed_answers,
+    }
