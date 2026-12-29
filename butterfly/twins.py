@@ -213,3 +213,209 @@ def compute_metrics(
         "bit_identical": bool(bit_identical),
         "changed_answers": changed_answers,
     }
+
+
+def train_base(
+    dataset,
+    seed,
+    steps=DEFAULT_STEPS,
+    checkpoint_steps=None,
+    lr=DEFAULT_LR,
+    momentum=DEFAULT_MOMENTUM,
+    batch_size=DEFAULT_BATCH_SIZE,
+    device="cpu",
+):
+    setup_determinism()
+    dev = torch.device(device)
+    batches = make_batches(len(dataset.y_train_np), batch_size, steps, seed)
+    batches_dev = torch.from_numpy(batches).to(dev)
+    t0 = time.perf_counter()
+    model = make_model(seed, device=dev)
+    w0, snapshots, w_end = train_model(
+        model,
+        dataset.x_train,
+        dataset.y_train,
+        batches_dev,
+        lr=lr,
+        momentum=momentum,
+        checkpoint_steps=checkpoint_steps,
+    )
+    preds, top_probs, acc = evaluate(model, dataset.x_test, dataset.y_test_np)
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
+    elapsed = time.perf_counter() - t0
+    return BaseRun(
+        dataset_name=dataset.name,
+        seed=int(seed),
+        steps=int(steps),
+        batch_size=int(batch_size),
+        lr=float(lr),
+        momentum=float(momentum),
+        batches=batches,
+        w0=w0,
+        snapshots=snapshots,
+        w_end=w_end,
+        preds=preds,
+        top_probs=top_probs,
+        acc=acc,
+        train_seconds=elapsed,
+    )
+
+
+def run_twin(base_run, dataset, condition, picture_slot, picture_idx, device="cpu"):
+    setup_determinism()
+    dev = torch.device(device)
+    info = plan_perturbation(
+        condition,
+        base_run.seed,
+        picture_slot,
+        picture_idx,
+        base_run.batches,
+        dataset.x_train_u8,
+        dataset.y_train_np,
+    )
+    enter_step = info["enter_step"]
+    ckpt_steps = checkpoint_steps_for(enter_step, base_run.steps)
+
+    twin_batches = base_run.batches
+    twin_seed = base_run.seed
+    saved_x = None
+    saved_y = None
+    t0 = time.perf_counter()
+
+    try:
+        if condition == "remove":
+            donor = info["donor_idx"]
+            saved_x = dataset.x_train[picture_idx].clone()
+            saved_y = dataset.y_train[picture_idx].clone()
+            dataset.x_train[picture_idx] = dataset.x_train[donor]
+            dataset.y_train[picture_idx] = dataset.y_train[donor]
+        elif condition == "label":
+            saved_y = dataset.y_train[picture_idx].clone()
+            dataset.y_train[picture_idx] = info["new_label"]
+        elif condition == "pixel":
+            saved_x = dataset.x_train[picture_idx].clone()
+            dataset.x_train[picture_idx, 0, info["row"], info["col"]] = info["new_val"] / 255.0
+        elif condition == "order":
+            twin_batches = base_run.batches.copy()
+            p0 = info["swap_first_pos"]
+            lb = info["swap_later_batch"]
+            pl = info["swap_later_pos"]
+            twin_batches[0, p0], twin_batches[lb, pl] = twin_batches[lb, pl], twin_batches[0, p0]
+        elif condition == "seed":
+            twin_seed = info["twin_seed"]
+            twin_batches = make_batches(
+                len(dataset.y_train_np),
+                base_run.batch_size,
+                base_run.steps,
+                twin_seed,
+            )
+
+        batches_dev = torch.from_numpy(twin_batches).to(dev)
+        model = make_model(twin_seed, device=dev)
+        if condition == "bit":
+            old_w, new_w = perturb_one_weight_ulp(model, info["param_idx"])
+            info["old_weight"] = old_w
+            info["new_weight"] = new_w
+
+        _, twin_snaps, twin_w_end = train_model(
+            model,
+            dataset.x_train,
+            dataset.y_train,
+            batches_dev,
+            lr=base_run.lr,
+            momentum=base_run.momentum,
+            checkpoint_steps=ckpt_steps,
+        )
+        twin_preds, twin_top_probs, _ = evaluate(model, dataset.x_test, dataset.y_test_np)
+        if dev.type == "cuda":
+            torch.cuda.synchronize(dev)
+    finally:
+        if saved_x is not None:
+            dataset.x_train[picture_idx] = saved_x
+        if saved_y is not None:
+            dataset.y_train[picture_idx] = saved_y
+
+    elapsed = time.perf_counter() - t0
+    rel_end, dist_end, base_move_end = relative_distance(twin_w_end, base_run.w_end, base_run.w0)
+    bit_identical = bool(torch.equal(twin_w_end, base_run.w_end))
+
+    curve = []
+    for step in ckpt_steps:
+        if step in base_run.snapshots and step in twin_snaps:
+            rel, dist, move = relative_distance(twin_snaps[step], base_run.snapshots[step], base_run.w0)
+            curve.append(
+                {
+                    "after_steps": int(step - enter_step),
+                    "step": int(step),
+                    "rel_dist": float(rel),
+                    "dist": float(dist),
+                    "base_move": float(move),
+                }
+            )
+
+    metrics = compute_metrics(
+        base_run.preds,
+        base_run.top_probs,
+        twin_preds,
+        twin_top_probs,
+        dataset.y_test_np,
+        rel_end,
+        dist_end,
+        base_move_end,
+        curve,
+        bit_identical=bit_identical,
+    )
+    result = {
+        "dataset": base_run.dataset_name,
+        "condition": condition,
+        "seed": base_run.seed,
+        "picture_slot": int(picture_slot),
+        "steps": base_run.steps,
+        "batch_size": base_run.batch_size,
+        "lr": base_run.lr,
+        "momentum": base_run.momentum,
+        "base_seconds": round(base_run.train_seconds, 4),
+        "twin_seconds": round(elapsed, 4),
+        "perturbation": info,
+    }
+    result.update(metrics)
+    return result
+
+
+def run_pair(
+    dataset,
+    condition,
+    seed,
+    picture_slot=0,
+    steps=DEFAULT_STEPS,
+    lr=DEFAULT_LR,
+    momentum=DEFAULT_MOMENTUM,
+    batch_size=DEFAULT_BATCH_SIZE,
+    device="cpu",
+):
+    batches = make_batches(len(dataset.y_train_np), batch_size, steps, seed)
+    pic_indices = pick_picture_indices(batches, picture_slot + 1, seed)
+    picture_idx = pic_indices[picture_slot]
+    info = plan_perturbation(
+        condition,
+        seed,
+        picture_slot,
+        picture_idx,
+        batches,
+        dataset.x_train_u8,
+        dataset.y_train_np,
+    )
+    ckpt_steps = checkpoint_steps_for(info["enter_step"], steps)
+    base_run = train_base(
+        dataset,
+        seed,
+        steps=steps,
+        checkpoint_steps=ckpt_steps,
+        lr=lr,
+        momentum=momentum,
+        batch_size=batch_size,
+        device=device,
+    )
+    result = run_twin(base_run, dataset, condition, picture_slot, picture_idx, device=device)
+    return base_run, result
