@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>One photo out of 1,000</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <header class="header">
+      <div class="header-top">
+        <h1>One photo out of 1,000</h1>
+      </div>
+      <p class="subtitle">Two identical networks learn from the same 1,000 photos. One photo is different. Watch their answers drift apart.</p>
+    </header>
+
+    <section class="workspace" aria-label="Interactive twin network training demo">
+      <div class="controls-col">
+        <div class="card">
+          <fieldset class="choice-group">
+            <legend class="card-title">What to change for network B</legend>
+            <label class="radio-row">
+              <input type="radio" name="choice" value="nothing">
+              <span>Nothing (control)</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="choice" value="pixel">
+              <span>One pixel by 1/255</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="choice" value="replace" checked>
+              <span>One photo replaced</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="choice" value="label">
+              <span>One wrong label</span>
+            </label>
+          </fieldset>
+
+          <div class="action-row">
+            <label class="seed-field" for="seed-input">
+              <span>Seed</span>
+              <input type="number" id="seed-input" value="1" min="0" max="99999" step="1">
+            </label>
+            <div class="btn-group">
+              <button type="button" id="train-btn" class="btn btn-primary">Train</button>
+              <button type="button" id="reset-btn" class="btn">Reset</button>
+            </div>
+          </div>
+
+          <p id="change-summary" class="change-summary" aria-live="polite"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" id="picker-label">Pick the photo to change</h2>
+            <span id="picker-selected" class="card-meta">Photo #1</span>
+          </div>
+          <div id="photo-grid" class="photo-grid" role="group" aria-labelledby="picker-label"></div>
+        </div>
+      </div>
+
+      <div class="results-col">
+        <div class="metrics-grid">
+          <article class="card metric-card">
+            <h2 class="card-title">Test disagreement</h2>
+            <div id="diff-counter" class="metric-main" aria-live="polite">Answers that differ: 0 of 1,000</div>
+            <div id="step-status" class="metric-sub">Step 0 of 800</div>
+          </article>
+
+          <article class="card metric-card">
+            <h2 class="card-title">Test accuracy</h2>
+            <div class="acc-pair">
+              <div>
+                <span class="acc-label">Network A</span>
+                <span id="acc-a" class="acc-val">0.0%</span>
+              </div>
+              <div>
+                <span class="acc-label">Network B</span>
+                <span id="acc-b" class="acc-val">0.0%</span>
+              </div>
+            </div>
+            <div id="dist-status" class="metric-sub">Relative weight distance: 0</div>
+          </article>
+        </div>
+
+        <article class="card chart-card">
+          <div class="card-head">
+            <h2 class="card-title">Relative weight distance (log scale)</h2>
+            <span id="chart-note" class="card-meta">Press Train to start</span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="dist-chart" aria-label="Log-scale line chart of relative weight distance between network A and network B"></canvas>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title">Test photos with different answers</h2>
+            <span id="diff-grid-meta" class="card-meta">0 shown</span>
+          </div>
+          <div id="diff-grid" class="diff-grid" aria-live="polite">
+            <p class="empty-note">When the two networks disagree on a test digit, it will appear here.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="explainer" aria-labelledby="explainer-title">
+      <h2 id="explainer-title">What is going on</h2>
+      <p>
+        Network A and Network B start with the exact same numbers inside them, and they see the training photos in the exact same order. When you choose "Nothing", both networks stay bit-for-bit identical. When you change just one of the 1,000 training photos, the two networks take a slightly different step the first time they see that photo. After that, every new step pushes them a little further apart, until they disagree on several test digits even though their overall accuracy stays almost the same. This small browser version uses 1,000 shrunk digits so it can run live on your device, and it is separate from the full 60,000-photo experiment in the README.
+      </p>
+    </section>
+  </main>
+
+  <script src="data.js"></script>
+  <script src="net.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
