@@ -10,7 +10,7 @@ Then I made the change smaller. I kept the photo and changed one pixel by 1/255,
 
 ## Try it
 
-Open `docs/index.html` in a browser. It trains two small networks on 1,000 digits in the page. Pick a photo, change it and watch the two networks drift apart.
+[Open the live demo](https://qileon.github.io/one-photo-out-of-60000/), or open `docs/index.html` in a browser. It trains two small networks on 1,000 digits in the page. Pick a photo, change it and watch the two networks drift apart.
 
 ## How it works
 
