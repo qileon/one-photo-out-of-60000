@@ -780,3 +780,127 @@ def plot_unstable(main_records, out_dir, data_dir):
         y=1.02,
     )
     save_fig(fig, out_dir / "unstable.png")
+
+
+def fmt_mean_sd(values, decimals=1):
+    arr = np.asarray(values, dtype=np.float64)
+    mean = float(arr.mean())
+    if len(arr) > 1:
+        sd = float(arr.std(ddof=1))
+    else:
+        sd = 0.0
+    return f"{mean:.{decimals}f} +/- {sd:.{decimals}f}"
+
+
+def write_report(records, main_steps, report_path):
+    report_path = Path(report_path)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+
+    main_recs = [r for r in records if int(r.get("steps", main_steps)) == main_steps]
+    datasets = ordered_datasets(records)
+
+    lines = [
+        "# Experiment results",
+        "",
+        "Values are mean +/- standard deviation over available runs. Percentages are out of 10,000 test images.",
+        "",
+    ]
+
+    lines.append(f"## Main conditions ({main_steps} steps)")
+    lines.append("")
+    if not main_recs:
+        lines.append("No main condition runs found.")
+        lines.append("")
+    else:
+        lines.append(
+            "| Dataset | Condition | Runs | Changed (mean +/- sd) | Changed (median) | Base acc (%) | Twin acc (%) | Fixed (mean) | Broken (mean) | Unsure <0.5 (%) | Unsure <0.9 (%) | Rel weight dist (median) | Bit-identical |"
+        )
+        lines.append(
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        )
+        for ds in datasets:
+            for cond in CONDITION_ORDER:
+                recs = [r for r in main_recs if r["dataset"] == ds and r["condition"] == cond]
+                if not recs:
+                    continue
+                changed = [r["n_changed"] for r in recs]
+                base_acc = [r["base_acc"] * 100.0 for r in recs]
+                twin_acc = [r["twin_acc"] * 100.0 for r in recs]
+                fixed = [r["n_fixed"] for r in recs]
+                broken = [r["n_broken"] for r in recs]
+                u05 = [r["changed_unsure_05"] * 100.0 for r in recs]
+                u09 = [r["changed_unsure_09"] * 100.0 for r in recs]
+                rel_w = [r["rel_weight_dist_end"] for r in recs]
+                same_cnt = sum(1 for r in recs if r.get("bit_identical"))
+                lines.append(
+                    f"| {dataset_title(ds)} | {CONDITION_LABELS[cond]} | {len(recs)} | "
+                    f"{fmt_mean_sd(changed, 1)} | {float(np.median(changed)):.1f} | "
+                    f"{fmt_mean_sd(base_acc, 2)} | {fmt_mean_sd(twin_acc, 2)} | "
+                    f"{float(np.mean(fixed)):.1f} | {float(np.mean(broken)):.1f} | "
+                    f"{float(np.mean(u05)):.1f} | {float(np.mean(u09)):.1f} | "
+                    f"{float(np.median(rel_w)):.4f} | {same_cnt}/{len(recs)} |"
+                )
+        lines.append("")
+
+    sweep_recs = matched_sweep([r for r in records if r["condition"] in ("remove", "bit")])
+    step_values = sorted({int(r["steps"]) for r in sweep_recs})
+    if len(step_values) > 1:
+        lines.append("## Training length sweep (remove and bit)")
+        lines.append("")
+        lines.append(
+            "| Dataset | Condition | Steps | Runs | Changed (mean +/- sd) | Base acc (%) | Twin acc (%) | Rel weight dist (median) |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for ds in datasets:
+            for cond in ("remove", "bit"):
+                for st in step_values:
+                    recs = [
+                        r
+                        for r in sweep_recs
+                        if r["dataset"] == ds and r["condition"] == cond and int(r["steps"]) == st
+                    ]
+                    if not recs:
+                        continue
+                    changed = [r["n_changed"] for r in recs]
+                    base_acc = [r["base_acc"] * 100.0 for r in recs]
+                    twin_acc = [r["twin_acc"] * 100.0 for r in recs]
+                    rel_w = [r["rel_weight_dist_end"] for r in recs]
+                    lines.append(
+                        f"| {dataset_title(ds)} | {CONDITION_LABELS[cond]} | {st} | {len(recs)} | "
+                        f"{fmt_mean_sd(changed, 1)} | {fmt_mean_sd(base_acc, 2)} | "
+                        f"{fmt_mean_sd(twin_acc, 2)} | {float(np.median(rel_w)):.4f} |"
+                    )
+        lines.append("")
+
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Generate figures and markdown report from twin results.")
+    parser.add_argument("--results", default="results", help="Folder containing result JSON files.")
+    parser.add_argument("--out", default="figures", help="Output folder for PNG figures.")
+    parser.add_argument("--report", default="docs/results.md", help="Output path for markdown tables.")
+    parser.add_argument("--data-dir", default=None, help="Optional path to dataset .npz files.")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    setup_style()
+    records = load_results(args.results)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    main_steps = pick_main_steps(records)
+    main_recs = [r for r in records if int(r.get("steps", main_steps)) == main_steps]
+
+    plot_changed(main_recs, out_dir)
+    plot_growth(main_recs, out_dir)
+    plot_fixed_broken(main_recs, out_dir)
+    plot_steps(records, out_dir)
+    plot_flipped(main_recs, out_dir, args.data_dir)
+    plot_unstable(main_recs, out_dir, args.data_dir)
+    write_report(records, main_steps, args.report)
+
+
+if __name__ == "__main__":
+    main()
